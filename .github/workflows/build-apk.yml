@@ -7,19 +7,22 @@ on:
       - main
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
 
       - name: Setup Java
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '17'
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -34,9 +37,11 @@ jobs:
       - name: Build Release APK
         run: flutter build apk --release
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: Apna-Pizza-Corner-APK
-          path: build/app/outputs/flutter-apk/app-release.apk
-          retention-days: 30
+      - name: Upload Direct APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view latest >/dev/null 2>&1; then
+            gh release create latest --title "Latest APK" --notes "Latest automatically built APK"
+          fi
+          gh release upload latest build/app/outputs/flutter-apk/app-release.apk --clobber
