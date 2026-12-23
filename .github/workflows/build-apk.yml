@@ -41,7 +41,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          cp build/app/outputs/flutter-apk/app-release.apk Digital-Munim.apk
+
           if ! gh release view latest >/dev/null 2>&1; then
-            gh release create latest --title "Latest APK" --notes "Latest automatically built APK"
+            gh release create latest --title "Digital Munim - Latest Version" --notes "Latest automatically built APK"
           fi
-          gh release upload latest build/app/outputs/flutter-apk/app-release.apk --clobber
+
+          gh release upload latest Digital-Munim.apk --clobber

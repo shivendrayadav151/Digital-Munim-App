@@ -1,25 +1,23 @@
-# apna_pizza_corner
+# Digital Munim
 
-A new Flutter project.
-
-## Getting Started
-
-This project is a starting point for a Flutter application.
-
-A few resources to get you started if this is your first Flutter project:
-
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
-
-# Apna Pizza Corner
+A simple and easy-to-use Android app for managing business accounts and partnership हिसाब.
 
 ## Android App
 
-Download the Latest APK:
+Download the latest version of Digital Munim:
 
-[⬇️ Download Apna Pizza Corner APK](https://github.com/shivendrayadav151/Digital-Munim-App/releases/download/latest/app-release.apk)
+[⬇️ Download Digital Munim App](https://github.com/shivendrayadav151/Digital-Munim-App/releases/tag/latest)
+
+## Installation
+
+1. Click on the Download button above.
+2. Download the latest APK file.
+3. Open the downloaded APK on your Android phone.
+4. Allow installation from unknown sources if prompted.
+5. Install and start using Digital Munim.
+
+## Latest Version
+
+The latest APK is automatically built and published whenever new code is pushed to the `main` branch.
+
+**APK File Name:** `Digital-Munim.apk`
