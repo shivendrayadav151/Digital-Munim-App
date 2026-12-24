@@ -1,4 +1,4 @@
-import 'package:local_auth/local_auth.dart';
+﻿import 'package:local_auth/local_auth.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/data/latest.dart' as tz;
 import 'package:timezone/timezone.dart' as tz;
@@ -20,6 +20,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:image_picker/image_picker.dart' show ImagePicker, ImageSource;
 import 'package:archive/archive.dart' show Archive, ArchiveFile, ZipEncoder, ZipDecoder;
 import 'package:url_launcher/url_launcher.dart';
+import 'services/supabase_config.dart';
+import 'services/auth_service.dart';
+import 'screens/login_page.dart';
+import 'services/business_service.dart';
+import 'services/business_sync_service.dart';
+import 'screens/join_business_page.dart';
+import 'services/sync_service.dart';
+import 'services/auto_backup_service.dart';
 // ===========================================================================
 // 1. THEME
 // ===========================================================================
@@ -121,6 +129,11 @@ TextStyle numStyle(double size, Color color,
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await LocalNoti.init();
+  try {
+    await SupabaseConfig.init();
+  } catch (e) {
+    debugPrint('Supabase init error: $e');
+  }
   runApp(const PizzaApp());
 }
 
@@ -1516,19 +1529,180 @@ class Store extends ChangeNotifier {
     if (lb != null) await p.setString('last_backup', lb.toIso8601String());
   }
 
+  // ---- Multi-partner Live Cloud Sync ----
+  String? activeBusinessId;
+  bool _applyingRemote = false;
+  Timer? _pushTimer;
+  Timer? _pullTimer;
+
+  Future<void> initCloudSync() async {
+    final active = await BusinessService.instance.loadActive();
+    if (active == null) {
+      activeBusinessId = null;
+      await BusinessSyncService.instance.unsubscribe();
+      return;
+    }
+    activeBusinessId = active.businessId;
+
+    // Shop name aur partners list cloud business se sync karein
+    if (active.shopName.trim().isNotEmpty) {
+      shopName = active.shopName.trim();
+    }
+    try {
+      final members = await BusinessService.instance.fetchMembers(active.businessId);
+      if (members.isNotEmpty) {
+        final syncedPartners = members
+            .map(
+              (m) => Partner(
+                id: m.localPartnerId.isNotEmpty ? m.localPartnerId : m.id,
+                name: m.displayName.trim().isNotEmpty ? m.displayName.trim() : 'Partner',
+                pct: m.sharePct,
+              ),
+            )
+            .toList();
+        partners
+          ..clear()
+          ..addAll(syncedPartners);
+      }
+      await _save();
+      notifyListeners();
+    } catch (e) {
+      debugPrint('initCloudSync members error: $e');
+    }
+
+    await pullCloudNow();
+    BusinessSyncService.instance.subscribe(
+      businessId: active.businessId,
+      onRemoteChange: (_) => _schedulePull(),
+    );
+  }
+
+  void _schedulePull() {
+    _pullTimer?.cancel();
+    _pullTimer = Timer(const Duration(milliseconds: 500), () {
+      unawaited(pullCloudNow());
+    });
+  }
+
+  Future<void> pullCloudNow() async {
+    final bid = activeBusinessId;
+    if (bid == null) return;
+    try {
+      final data = await BusinessSyncService.instance.pullAll(bid);
+      _applyingRemote = true;
+
+      final newEntries = _list<HisabEntry>(data['entries'], HisabEntry.fromJson);
+      final newParties = _list<Party>(data['parties'], Party.fromJson);
+      final newTxns = _list<KhataTxn>(data['khata_txns'], KhataTxn.fromJson);
+      final newMenu = _list<MenuDish>(data['menu_dishes'], MenuDish.fromJson);
+      final newStock = _list<StockItem>(data['stock_items'], StockItem.fromJson);
+      final newStaff = _list<Staff>(data['staff'], Staff.fromJson);
+      final newRec = _list<Recurring>(data['recurring_expenses'], Recurring.fromJson);
+      final newCloses = _list<DayClose>(data['day_closes'], DayClose.fromJson);
+      final newSettles = _list<SettleRecord>(data['settles'], SettleRecord.fromJson);
+      final newAudit = _list<AuditLog>(data['audit_logs'], AuditLog.fromJson);
+
+      final newAtt = <String, Map<String, int>>{};
+      for (final r in (data['staff_attendance'] ?? const [])) {
+        final sid = (r['staffId'] ?? '').toString();
+        final dt = (r['date'] ?? '').toString();
+        final st = (r['status'] as num?)?.toInt() ?? 0;
+        if (sid.isEmpty || dt.isEmpty) continue;
+        newAtt.putIfAbsent(sid, () => <String, int>{})[dt] = st;
+      }
+
+      entries..clear()..addAll(newEntries);
+      parties..clear()..addAll(newParties);
+      txns..clear()..addAll(newTxns);
+      menu..clear()..addAll(newMenu);
+      stock..clear()..addAll(newStock);
+      staff..clear()..addAll(newStaff);
+      recurring..clear()..addAll(newRec);
+      closes..clear()..addAll(newCloses);
+      settles..clear()..addAll(newSettles);
+      audit..clear()..addAll(newAudit);
+      attendance..clear()..addAll(newAtt);
+
+      await _save();
+      notifyListeners();
+    } catch (e) {
+      debugPrint('pullCloudNow error: $e');
+    } finally {
+      _applyingRemote = false;
+    }
+  }
+
+  void _schedulePush() {
+    if (_applyingRemote || activeBusinessId == null) return;
+    _pushTimer?.cancel();
+    _pushTimer = Timer(const Duration(milliseconds: 900), () {
+      unawaited(pushCloudAll());
+    });
+  }
+
+  Future<void> pushCloudAll() async {
+    final bid = activeBusinessId;
+    if (bid == null || _applyingRemote) return;
+    try {
+      final sync = BusinessSyncService.instance;
+
+      // Local bill photos ko shops/{business_id}/bills/ par upload karein
+      for (var i = 0; i < entries.length; i++) {
+        final e = entries[i];
+        if (e.photo.isNotEmpty && !sync.isCloudPhotoPath(e.photo)) {
+          final f = await photoFile(e.photo);
+          if (await f.exists()) {
+            final cloudPath = await sync.uploadShopPhoto(
+              businessId: bid,
+              entryId: e.id,
+              file: f,
+            );
+            if (cloudPath != null) {
+              entries[i] = e.copyWith(photo: cloudPath);
+            }
+          }
+        }
+      }
+
+      await Future.wait([
+        for (final e in entries) sync.upsertEntry(bid, e.toJson()),
+        for (final p in parties) sync.upsertParty(bid, p.toJson()),
+        for (final t in txns) sync.upsertKhataTxn(bid, t.toJson()),
+        for (final m in menu) sync.upsertMenuDish(bid, m.toJson()),
+        for (final s in stock) sync.upsertStockItem(bid, s.toJson()),
+        for (final st in staff) sync.upsertStaff(bid, st.toJson()),
+        for (final r in recurring) sync.upsertRecurring(bid, r.toJson()),
+        for (final c in closes) sync.upsertDayClose(bid, c.toJson()),
+        for (final sr in settles) sync.upsertSettle(bid, sr.toJson()),
+        for (final a in audit.take(50)) sync.upsertAuditLog(bid, a.toJson()),
+        for (final entry in attendance.entries)
+          for (final d in entry.value.entries)
+            sync.upsertAttendance(
+              bid,
+              staffId: entry.key,
+              attDate: d.key,
+              status: d.value,
+            ),
+      ]);
+    } catch (e) {
+      debugPrint('pushCloudAll error: $e');
+    }
+  }
+
   void commit() {
     notifyListeners();
     _saveTimer?.cancel();
     _saveTimer = Timer(const Duration(milliseconds: 400), () {
       unawaited(_save());
     });
+    AutoBackupService.instance.markDirty();
+    _schedulePush();
   }
 
   Future<void> flushSave() async {
     _saveTimer?.cancel();
     await _save();
   }
-
   Map<String, dynamic> _dataMap() => {
         'parties': parties.map((e) => e.toJson()).toList(),
         'txns': txns.map((e) => e.toJson()).toList(),
@@ -2392,7 +2566,27 @@ class _PizzaAppState extends State<PizzaApp> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     store.load();
+    store.load().then((_) => store.initCloudSync());
     lend.load();
+    AutoBackupService.instance.attach(() {
+      if (!store.loaded) {
+        return const AutoBackupPayload(
+          shopData: {},
+          lendingData: {},
+          photoNames: [],
+        );
+      }
+      return AutoBackupPayload(
+        shopData: store.fullMap(),
+        lendingData: lend.toMap(),
+        photoNames: {
+          for (final c in lend.collaterals) ...c.itemPhotos,
+          for (final c in lend.collaterals) ...c.docPhotos,
+          for (final e in store.entries)
+            if (e.photo.isNotEmpty) e.photo,
+        }.toList(),
+      );
+    });
   }
 
   @override
@@ -2409,6 +2603,7 @@ class _PizzaAppState extends State<PizzaApp> with WidgetsBindingObserver {
         state == AppLifecycleState.hidden) {
       store.flushSave();
       lend.flushSave();
+      unawaited(AutoBackupService.instance.flushIfDirty());
       _pausedAt ??= DateTime.now();
     } else if (state == AppLifecycleState.resumed) {
       if (store.loaded) store.applyRecurring();
@@ -2462,27 +2657,42 @@ class _PizzaAppState extends State<PizzaApp> with WidgetsBindingObserver {
   }
 }
 
-class AppHome extends StatelessWidget {
+class AppHome extends StatefulWidget {
   final Store store;
   final LendingStore lend;
   const AppHome({super.key, required this.store, required this.lend});
 
   @override
+  State<AppHome> createState() => _AppHomeState();
+}
+
+class _AppHomeState extends State<AppHome> {
+  bool _skippedLogin = false;
+
+  @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([store, lend]),
+      listenable: Listenable.merge([widget.store, widget.lend]),
       builder: (context, _) {
-        if (!store.loaded || !lend.loaded) {
+        if (!widget.store.loaded || !widget.lend.loaded) {
           return const Scaffold(
               body: Center(child: CircularProgressIndicator()));
         }
-        if (!store.onboarded) {
-          return OnboardingPage(store: store, lend: lend);
+        if (SupabaseConfig.isReady &&
+            !AuthService.instance.isLoggedIn &&
+            !_skippedLogin) {
+          return LoginPage(
+            onSkipOffline: () => setState(() => _skippedLogin = true),
+            onLoginSuccess: () => setState(() {}),
+          );
         }
-        if (lend.module == AppModule.lending) {
-          return LendingShell(lend: lend, shop: store);
+        if (!widget.store.onboarded) {
+          return OnboardingPage(store: widget.store, lend: widget.lend);
         }
-        return HomeShell(store: store, lend: lend);
+        if (widget.lend.module == AppModule.lending) {
+          return LendingShell(lend: widget.lend, shop: widget.store);
+        }
+        return HomeShell(store: widget.store, lend: widget.lend);
       },
     );
   }
@@ -6072,6 +6282,67 @@ class MoreTab extends StatelessWidget {
         ),
         _tile(context, Icons.history, 'Activity Log', 'Kisne kab kya badla',
             AuditPage(store: store)),
+        StatefulBuilder(
+          builder: (ctx, setTileState) {
+            final loggedIn = AuthService.instance.isLoggedIn;
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Card(
+                child: ListTile(
+                  dense: true,
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+                  leading: Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: (loggedIn ? kGreen : kPrimary)
+                          .withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      loggedIn
+                          ? Icons.cloud_done_outlined
+                          : Icons.cloud_outlined,
+                      color: loggedIn ? kGreen : kPrimary,
+                      size: 19,
+                    ),
+                  ),
+                  title: Text(
+                    loggedIn
+                        ? 'Cloud Account (Connected)'
+                        : 'Cloud Account (Google Login)',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: Text(
+                    loggedIn
+                        ? AuthService.instance.currentEmail
+                        : 'Google se login karke backup & sync chalu karein',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 11, color: kMuted),
+                  ),
+                  trailing:
+                      const Icon(Icons.chevron_right, size: 18, color: kMuted),
+                  onTap: () async {
+                    await Navigator.push(
+                      ctx,
+                      MaterialPageRoute(
+                        builder: (pageCtx) => LoginPage(
+                          onSkipOffline: () => Navigator.pop(pageCtx),
+                        ),
+                      ),
+                    );
+                    if (ctx.mounted) setTileState(() {});
+                  },
+                ),
+              ),
+            );
+          },
+        ),
         _tile(context, Icons.backup_outlined, 'Backup / Restore',
             'WhatsApp / Drive par file backup', BackupPage(store: store, lend: lend)),
         _tile(context, Icons.settings_outlined, 'Settings',
@@ -7087,12 +7358,124 @@ class BackupPage extends StatefulWidget {
 class _BackupPageState extends State<BackupPage> {
   final restoreC = TextEditingController();
   bool _busy = false;
+  bool _loadingCloudTime = false;
+  DateTime? _cloudBackupTime;
   Store get store => widget.store;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadCloudTime();
+  }
 
   @override
   void dispose() {
     restoreC.dispose();
     super.dispose();
+  }
+
+  List<String> _allPhotoNames() => {
+        for (final c in widget.lend.collaterals) ...c.itemPhotos,
+        for (final c in widget.lend.collaterals) ...c.docPhotos,
+        for (final e in store.entries)
+          if (e.photo.isNotEmpty) e.photo,
+      }.toList();
+
+  Future<void> _loadCloudTime() async {
+    if (!AuthService.instance.isLoggedIn) {
+      if (mounted) setState(() => _cloudBackupTime = null);
+      return;
+    }
+    setState(() => _loadingCloudTime = true);
+    try {
+      final t = await SyncService.instance.fetchLastCloudBackupTime();
+      if (mounted) setState(() => _cloudBackupTime = t);
+    } catch (_) {
+      // Offline hone par local UI chalta rahega
+    } finally {
+      if (mounted) setState(() => _loadingCloudTime = false);
+    }
+  }
+
+  Future<void> _cloudUpload() async {
+    setState(() => _busy = true);
+    try {
+      final res = await SyncService.instance.uploadBackup(
+        shopData: store.fullMap(),
+        lendingData: widget.lend.toMap(),
+        photoNames: _allPhotoNames(),
+      );
+      store.markBackup('Cloud backup upload kiya');
+      AutoBackupService.instance.markSyncedAt(res.updatedAt);
+      if (!mounted) return;
+      setState(() => _cloudBackupTime = res.updatedAt);
+      final photoMsg = res.photosFailed > 0
+          ? ' (${res.photosSynced} nayi photos upload, ${res.photosFailed} fail)'
+          : (res.photosSynced > 0 ? ' (${res.photosSynced} nayi photos upload)' : '');
+      snack(context, 'Cloud backup save ho gaya$photoMsg');
+    } catch (e) {
+      if (mounted) {
+        snack(
+          context,
+          'Cloud upload fail: ${e.toString().replaceFirst('Exception: ', '')}',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _cloudRestore() async {
+    final ok = await confirmDialog(
+      context,
+      'Cloud se Restore karein?',
+      'Phone ka abhi ka Dukaan aur Lena-Dena data cloud wale backup se badal jayega.',
+      yes: 'Haan, restore karo',
+    );
+    if (!ok || !mounted) return;
+
+    setState(() => _busy = true);
+    try {
+      final data = await SyncService.instance.downloadBackup();
+      if (!mounted) return;
+      if (data == null) {
+        snack(context, 'Is Gmail par abhi koi cloud backup nahi mila');
+        return;
+      }
+
+      if (data.shopData.isNotEmpty) {
+        final err = store.restoreFrom(jsonEncode(data.shopData));
+        if (err != null) {
+          snack(context, err);
+          return;
+        }
+      }
+
+      if (data.lendingData.isNotEmpty) {
+        widget.lend.applyMap(data.lendingData);
+        widget.lend.commit();
+        await widget.lend.flushSave();
+      }
+      AutoBackupService.instance.markSyncedAt(data.updatedAt);
+
+      final photos =
+          await SyncService.instance.downloadMissingPhotos(_allPhotoNames());
+      if (!mounted) return;
+      setState(() => _cloudBackupTime = data.updatedAt);
+      final photoMsg = photos.failed > 0
+          ? ' (${photos.synced} photos aayi, ${photos.failed} nahi mili)'
+          : (photos.synced > 0 ? ' (${photos.synced} photos download hui)' : '');
+      snack(context, 'Cloud se restore ho gaya$photoMsg');
+    } catch (e) {
+      if (mounted) {
+        snack(
+          context,
+          'Cloud restore fail: ${e.toString().replaceFirst('Exception: ', '')}',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
     Future<void> _export({bool json = true, bool excel = true, bool pdf = true}) async {
@@ -7195,11 +7578,177 @@ class _BackupPageState extends State<BackupPage> {
       listenable: store,
       builder: (context, _) {
         final lb = store.lastBackup;
+        final loggedIn = AuthService.instance.isLoggedIn;
         return Scaffold(
           appBar: AppBar(title: const Text('Backup / Restore')),
           body: ListView(
             padding: const EdgeInsets.all(14),
             children: [
+              Card(
+                child: ListTile(
+                  leading: const Icon(
+                    Icons.groups_2_outlined,
+                    color: Color(0xFF7B4B2A),
+                  ),
+                  title: const Text(
+                    'Shared Dukaan & Partners',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                  ),
+                  subtitle: const Text(
+                    'Invite code banayein ya partner dukaan join karein',
+                    style: TextStyle(fontSize: 11, color: kMuted),
+                 ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () async {
+                    await Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => JoinBusinessPage(
+                          initialShopName: store.shopName,
+                          localPartners: store.partners
+                              .map(
+                                (p) => LocalPartnerInfo(
+                                  id: p.id,
+                                  name: p.name,
+                                  pct: p.pct,
+                                ),
+                              )
+                              .toList(),
+                        ),
+                      ),
+                    );
+                    await store.initCloudSync();
+                  },
+                ),
+              ),
+              const SizedBox(height: 8),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            loggedIn
+                                ? Icons.cloud_done_outlined
+                                : Icons.cloud_off_outlined,
+                            size: 18,
+                            color: loggedIn ? kGreen : kMuted,
+                          ),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: Text(
+                              'Cloud Backup (Supabase)',
+                              style: TextStyle(
+                                  fontSize: 14, fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      if (!loggedIn) ...[
+                        const Text(
+                          'Cloud backup & restore ke liye pehle Google se login karein.',
+                          style: TextStyle(fontSize: 11, color: kMuted),
+                        ),
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: double.infinity,
+                          height: 46,
+                          child: FilledButton.icon(
+                            icon: const Icon(Icons.login_rounded, size: 18),
+                            label: const Text('Google se Login Karein'),
+                            onPressed: _busy
+                                ? null
+                                : () async {
+                                    await Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (ctx) => LoginPage(
+                                          onSkipOffline: () =>
+                                              Navigator.pop(ctx),
+                                        ),
+                                      ),
+                                    );
+                                    if (!mounted) return;
+                                    setState(() {});
+                                    await _loadCloudTime();
+                                  },
+                          ),
+                        ),
+                      ] else ...[
+                        Text(
+                          AuthService.instance.currentEmail,
+                          style: const TextStyle(fontSize: 11, color: kGreen),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          _loadingCloudTime
+                              ? 'Cloud backup check ho raha hai...'
+                              : (_cloudBackupTime == null
+                                  ? 'Cloud par abhi koi backup nahi hai'
+                                  : 'Aakhri cloud backup: ${formatDateTime(_cloudBackupTime!)}'),
+                          style: const TextStyle(fontSize: 11, color: kMuted),
+                        ),
+                        const SizedBox(height: 4),
+                        ValueListenableBuilder<String>(
+                          valueListenable: AutoBackupService.instance.status,
+                          builder: (context, st, _) {
+                            final msg = switch (st) {
+                              'pending' =>
+                                'Auto-backup queue mein hai (~15s mein upload)',
+                              'syncing' => 'Auto-backup chal raha hai...',
+                              'synced' => 'Auto-backup sync hai',
+                              'conflict' =>
+                                'Doosre phone par naya backup mila — pehle Restore ya Upload karein',
+                              'error' =>
+                                'Auto-backup fail (offline?) — agli baar retry hoga',
+                              _ =>
+                                'Auto-backup chalu hai (har change ke 15s baad)',
+                            };
+                            final col = switch (st) {
+                              'synced' => kGreen,
+                              'conflict' || 'error' => Colors.orange.shade800,
+                              _ => kMuted,
+                            };
+                            return Text(
+                              msg,
+                              style: TextStyle(fontSize: 11, color: col),
+                            );
+                          },
+                        ),
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: double.infinity,
+                          height: 46,
+                          child: FilledButton.icon(
+                            icon: const Icon(Icons.cloud_upload_outlined,
+                                size: 18),
+                            label: Text(_busy
+                                ? 'Sync ho raha hai...'
+                                : 'Cloud par Upload Karein'),
+                            onPressed: _busy ? null : _cloudUpload,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        SizedBox(
+                          width: double.infinity,
+                          height: 46,
+                          child: OutlinedButton.icon(
+                            icon: const Icon(Icons.cloud_download_outlined,
+                                size: 18),
+                            label: const Text('Cloud se Restore Karein'),
+                            onPressed: _busy ? null : _cloudRestore,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(14),
@@ -9325,6 +9874,7 @@ class LendingStore extends ChangeNotifier {
     notifyListeners();
     _timer?.cancel();
     _timer = Timer(const Duration(milliseconds: 400), () => unawaited(_save()));
+    AutoBackupService.instance.markDirty();
   }
 
   Future<void> flushSave() async {
@@ -10114,6 +10664,46 @@ class _LendingShellState extends State<LendingShell> {
               onTap: () async {
                 final m = await shareLendingReport(lend, shop.shopName);
                 if (m != null && context.mounted) snack(context, m);
+              },
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Card(
+            child: ListTile(
+              dense: true,
+              leading: Icon(
+                AuthService.instance.isLoggedIn
+                    ? Icons.cloud_done_outlined
+                    : Icons.cloud_outlined,
+                color: AuthService.instance.isLoggedIn ? kGreen : lend.accent,
+              ),
+              title: Text(
+                AuthService.instance.isLoggedIn
+                    ? 'Cloud Account (Connected)'
+                    : 'Cloud Account (Google Login)',
+                style:
+                    const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+              subtitle: Text(
+                AuthService.instance.isLoggedIn
+                    ? AuthService.instance.currentEmail
+                    : 'Google se login karke backup & sync chalu karein',
+                style: const TextStyle(fontSize: 11, color: kMuted),
+              ),
+              trailing:
+                  const Icon(Icons.chevron_right, size: 18, color: kMuted),
+              onTap: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (ctx) => LoginPage(
+                      onSkipOffline: () => Navigator.pop(ctx),
+                    ),
+                  ),
+                );
+                if (mounted) setState(() {});
               },
             ),
           ),
