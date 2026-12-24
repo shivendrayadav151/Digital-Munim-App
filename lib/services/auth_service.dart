@@ -149,4 +149,57 @@ class AuthService {
       await _sb.auth.signOut();
     }
   }
+
+  /// Permanently delete storage photos, all server data, and Auth account.
+  Future<void> deleteAccount() async {
+    final uid = currentUserId;
+    if (!SupabaseConfig.isReady || uid == null) {
+      throw Exception('Pehle login karein.');
+    }
+
+    // 1. User ki private photos (munim-photos) delete karein (best effort)
+    try {
+      final bucket = _sb.storage.from('munim-photos');
+      await _deleteStorageFolder(bucket, uid);
+    } catch (_) {}
+
+    // 2. Server data + auth.users delete (SQL RPC)
+    await _sb.rpc('delete_my_account');
+
+    // 3. Local backup state & Google/Supabase session clear karein
+    AutoBackupService.instance.reset();
+    try {
+      if (_googleInitialized) {
+        await GoogleSignIn.instance.disconnect();
+      }
+    } catch (_) {
+      try {
+        if (_googleInitialized) {
+          await GoogleSignIn.instance.signOut();
+        }
+      } catch (_) {}
+    }
+    try {
+      await _sb.auth.signOut();
+    } catch (_) {}
+  }
+
+  Future<void> _deleteStorageFolder(
+    StorageFileApi bucket,
+    String folder,
+  ) async {
+    final items = await bucket.list(path: folder);
+    final filesToDelete = <String>[];
+    for (final item in items) {
+      final fullPath = '$folder/${item.name}';
+      if (item.id == null) {
+        await _deleteStorageFolder(bucket, fullPath);
+      } else {
+        filesToDelete.add(fullPath);
+      }
+    }
+    if (filesToDelete.isNotEmpty) {
+      await bucket.remove(filesToDelete);
+    }
+  }
 }

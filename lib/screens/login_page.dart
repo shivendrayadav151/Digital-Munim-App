@@ -73,6 +73,50 @@ class _LoginPageState extends State<LoginPage> {
     setState(() => _busy = false);
   }
 
+  Future<void> _handleDeleteAccount() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Account Permanently Delete Karein?'),
+        content: const Text(
+          'Aapka login account, cloud backup, lending data aur solo business ka sara data server se hamesha ke liye delete ho jayega. Shared business mein doosre partner ka data safe rahega.\n\nYe action wapas nahi ho sakta.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Haan, Delete Karein'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await _auth.deleteAccount();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Account aur server data permanently delete ho gaya.'),
+        ),
+      );
+      setState(() {});
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final user = _auth.currentUser;
@@ -132,6 +176,16 @@ class _LoginPageState extends State<LoginPage> {
                       child: OutlinedButton(
                         onPressed: _busy ? null : _handleSignOut,
                         child: const Text('Logout Karein'),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: TextButton.icon(
+                        style: TextButton.styleFrom(foregroundColor: Colors.red),
+                        onPressed: _busy ? null : _handleDeleteAccount,
+                        icon: const Icon(Icons.delete_forever_rounded),
+                        label: const Text('Account Permanently Delete Karein'),
                       ),
                     ),
                   ] else ...[
