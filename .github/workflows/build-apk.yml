@@ -1,4 +1,3 @@
-
 name: Build Android APK
 
 on:
@@ -34,14 +33,14 @@ jobs:
       - name: Get dependencies
         run: flutter pub get
 
-      - name: Build Release APK
-        run: flutter build apk --release
+      - name: Build Debug APK
+        run: flutter build apk --debug
 
       - name: Upload Direct APK
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp build/app/outputs/flutter-apk/app-release.apk Digital-Munim.apk
+          cp build/app/outputs/flutter-apk/app-debug.apk Digital-Munim.apk
 
           if ! gh release view latest >/dev/null 2>&1; then
             gh release create latest --title "Digital Munim - Latest Version" --notes "Latest automatically built APK"
