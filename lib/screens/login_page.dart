@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../services/auth_service.dart';
+import 'join_business_page.dart';
 
 class LoginPage extends StatefulWidget {
   final VoidCallback onSkipOffline;
@@ -20,7 +21,21 @@ class _LoginPageState extends State<LoginPage> {
   bool _busy = false;
   String? _error;
 
-  Future<void> _handleGoogleLogin() async {
+  Future<void> _openJoinBusiness() async {
+    final joined = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => const JoinBusinessPage()),
+    );
+    if (!mounted) return;
+    if (joined == true) {
+      if (widget.onLoginSuccess != null) {
+        widget.onLoginSuccess!();
+      } else {
+        widget.onSkipOffline();
+      }
+    }
+  }
+
+  Future<void> _handleGoogleLogin({bool openJoinAfter = false}) async {
     setState(() {
       _busy = true;
       _error = null;
@@ -32,7 +47,9 @@ class _LoginPageState extends State<LoginPage> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Login successful: ${user.email ?? ''}')),
         );
-        if (widget.onLoginSuccess != null) {
+        if (openJoinAfter) {
+          await _openJoinBusiness();
+        } else if (widget.onLoginSuccess != null) {
           widget.onLoginSuccess!();
         } else {
           setState(() {});
@@ -103,6 +120,15 @@ class _LoginPageState extends State<LoginPage> {
                     const SizedBox(height: 10),
                     SizedBox(
                       width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: _busy ? null : _openJoinBusiness,
+                        icon: const Icon(Icons.group_add_rounded),
+                        label: const Text('Partner Code se Judein'),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
                       child: OutlinedButton(
                         onPressed: _busy ? null : _handleSignOut,
                         child: const Text('Logout Karein'),
@@ -113,7 +139,7 @@ class _LoginPageState extends State<LoginPage> {
                       width: double.infinity,
                       height: 48,
                       child: FilledButton.icon(
-                        onPressed: _busy ? null : _handleGoogleLogin,
+                        onPressed: _busy ? null : () => _handleGoogleLogin(),
                         icon: _busy
                             ? const SizedBox(
                                 width: 18,
@@ -124,6 +150,18 @@ class _LoginPageState extends State<LoginPage> {
                         label: Text(
                           _busy ? 'Login ho raha hai...' : 'Google se Login Karein',
                         ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 48,
+                      child: OutlinedButton.icon(
+                        onPressed: _busy
+                            ? null
+                            : () => _handleGoogleLogin(openJoinAfter: true),
+                        icon: const Icon(Icons.group_add_rounded),
+                        label: const Text('Partner Code se Judein'),
                       ),
                     ),
                     const SizedBox(height: 12),

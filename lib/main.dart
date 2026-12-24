@@ -3474,12 +3474,31 @@ class _EntrySheetState extends State<EntrySheet> {
   Widget build(BuildContext context) {
     final t = _type;
     final color = typeColor(t);
-    final moneyOut = t == EntryType.drawing || t == EntryType.capital;
+   final moneyOut = t == EntryType.drawing || t == EntryType.capital;
+
+    final activeName =
+        (widget.existing?.createdBy ?? store.userName).trim().toLowerCase();
+    final activeFirst = activeName.split(' ').first;
+    String? myPartnerId;
+    for (final p in store.partners) {
+      final pn = store.personName(p.id).trim().toLowerCase();
+      if (pn == activeName || pn.split(' ').first == activeFirst) {
+        myPartnerId = p.id;
+        break;
+      }
+    }
+
+    if (!isEdit && myPartnerId != null) {
+      if (moneyOut || person != kShop) {
+        person = myPartnerId;
+      }
+    }
+
     final allowed = <String>[
       if (!moneyOut) kShop,
-      ...store.partners.map((p) => p.id),
+      if (myPartnerId != null) myPartnerId,
     ];
-    if (!allowed.contains(person)) allowed.add(person);
+    if (isEdit && !allowed.contains(person)) allowed.add(person);
 
     final personQuestion = t == EntryType.drawing
         ? 'Kisne Nikaala?'
@@ -3652,19 +3671,46 @@ class _EntrySheetState extends State<EntrySheet> {
         ],
         if (t != EntryType.transfer) ...[
           const SizedBox(height: 14),
-          _label(personQuestion),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: allowed
-                .map((p) => pillChip(
-                      context: context,
-                      label: store.personName(p),
-                      selected: person == p,
-                      onTap: () => setState(() => person = p),
-                    ))
-                .toList(),
-          ),
+          if (moneyOut) ...[
+            _label(personQuestion),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: color.withValues(alpha: 0.3)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.lock_rounded, size: 15, color: color),
+                  const SizedBox(width: 6),
+                  Text(
+                    store.personName(person),
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: color,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ] else ...[
+            _label(personQuestion),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: allowed
+                  .map((p) => pillChip(
+                        context: context,
+                        label: store.personName(p),
+                        selected: person == p,
+                        onTap: () => setState(() => person = p),
+                      ))
+                  .toList(),
+            ),
+          ],
           const SizedBox(height: 14),
           _label('Payment Mode'),
           cashUpiRow(context, mode, (m) => setState(() => mode = m)),
@@ -7429,7 +7475,7 @@ class _BackupPageState extends State<BackupPage> {
     final ok = await confirmDialog(
       context,
       'Cloud se Restore karein?',
-      'Phone ka abhi ka Dukaan aur Lena-Dena data cloud wale backup se badal jayega.',
+      'Phone ka abhi ka Dukaan aur लेन-देन data cloud wale backup se badal jayega.',
       yes: 'Haan, restore karo',
     );
     if (!ok || !mounted) return;
@@ -9523,7 +9569,7 @@ Future<List<int>> buildPdfBytes(Store store) async {
   return doc.save();
 }
 // ===========================================================================
-// LENA-DENA KHATA - PART 1 (naya, alag module)
+// लेन-देन KHATA - PART 1 (naya, alag module)
 // Models + byaj formula + LendingStore + module/role switch + photo + zip backup
 // Is module ka Dukaan ke galla / profit / Store se koi link nahi hai.
 //
@@ -9538,7 +9584,7 @@ Future<List<int>> buildPdfBytes(Store store) async {
 // ---------------------------------------------------------------------------
 // 1. ENUMS
 // ---------------------------------------------------------------------------
-enum AppModule { shop, lending } // Dukaan Hisab | Lena-Dena Khata
+enum AppModule { shop, lending } // Dukaan Hisab | लेन-देन Khata
 enum LendingRole { both, giver, taker } // main kaun hoon
 enum RateUnit { perMonth, perYear } // perMonth = ₹ per 100 per month (saikda)
 enum LoanTxnKind { disbursal, payment, waiver }
@@ -10093,7 +10139,7 @@ class LendingStore extends ChangeNotifier {
         upiId: upiId,
         shopName: owner,
         amount: c.totalDue,
-        note: 'Lena-Dena Payment',
+        note: 'लेन-देन Payment',
       );
       return 'Namaste ${a.name} ji, $owner ki taraf se yaad dila rahe hain. '
           'Aapka mool ${money(c.principal)} aur $x ${money(c.interest)} '
@@ -10200,9 +10246,9 @@ Future<String?> restoreBackupBytes(
       lend.applyMap(Map<String, dynamic>.from(m['lending'] as Map));
       lend.commit();
       await lend.flushSave();
-    } // purani backup mein 'lending' nahi hoti: Lena-Dena ka data jaisa tha waisa rahega
+    } // purani backup mein 'lending' nahi hoti: लेन-देन ka data jaisa tha waisa rahega
   } catch (_) {
-    return 'Lena-Dena ka data padh nahi paaye';
+    return 'लेन-देन ka data padh nahi paaye';
   }
   for (final f in photos) {
     final name = f.name.substring('photos/'.length);
@@ -10238,7 +10284,7 @@ class ModuleChip extends StatelessWidget {
             Icon(inLending ? Icons.storefront_outlined : Icons.swap_horiz_rounded,
                 size: 13, color: kPrimary),
             const SizedBox(width: 4),
-            Text(inLending ? 'Dukaan Hisab' : 'Lena-Dena',
+            Text(inLending ? 'Dukaan Hisab' : 'लेन-देन',
                 style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
           ]),
         ),
@@ -10280,7 +10326,7 @@ class RoleToggle extends StatelessWidget {
   }
 }
 
-// Pehli baar Lena-Dena kholne par "main kaun hoon"
+// Pehli baar लेन-देन kholne par "main kaun hoon"
 Future<void> askRoleIfNeeded(BuildContext context, LendingStore lend) async {
   if (lend.roleChosen) return;
   final r = await showModalBottomSheet<LendingRole>(
@@ -10711,7 +10757,7 @@ class _LendingShellState extends State<LendingShell> {
         tile(Icons.backup_outlined, 'Backup / Restore',
             'Dono module + photo, zip file mein',
             BackupPage(store: shop, lend: lend)),
-        tile(Icons.settings_outlined, 'Lena-Dena Settings',
+        tile(Icons.settings_outlined, 'लेन-देन Settings',
             '"${lend.extraLabel}" ka naam, Dukaan Hisab chhupao',
             LendingSettingsPage(lend: lend, shop: shop)),
       ],
@@ -10736,7 +10782,7 @@ class _LendingShellState extends State<LendingShell> {
               title: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('Lena-Dena Khata',
+                  const Text('लेन-देन Khata',
                       style:
                           TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
                   Text(_roleLabel(g),
@@ -11854,7 +11900,7 @@ class GirviListPage extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------------------
-// LENA-DENA SETTINGS
+// लेन-देन SETTINGS
 // ---------------------------------------------------------------------------
 class LendingSettingsPage extends StatelessWidget {
   final LendingStore lend;
@@ -11878,7 +11924,7 @@ class LendingSettingsPage extends StatelessWidget {
       listenable: lend,
       builder: (context, _) {
         return Scaffold(
-          appBar: AppBar(title: const Text('Lena-Dena Settings')),
+          appBar: AppBar(title: const Text('लेन-देन Settings')),
           body: ListView(
             padding: const EdgeInsets.all(14),
             children: [
@@ -11907,7 +11953,7 @@ class LendingSettingsPage extends StatelessWidget {
                   title: const Text('Dukaan Hisab chhupao',
                       style: TextStyle(fontSize: 13)),
                   subtitle: const Text(
-                      'Sirf Lena-Dena dikhega. Dukaan ka data safe rahega.',
+                      'Sirf लेन-देन dikhega. Dukaan ka data safe rahega.',
                       style: TextStyle(fontSize: 11, color: kMuted)),
                   onChanged: (v) async {
                     if (v && !await _pinOk(context)) return;
@@ -11921,7 +11967,7 @@ class LendingSettingsPage extends StatelessWidget {
                   dense: true,
                   leading: const Icon(Icons.delete_forever,
                       color: kCoral, size: 20),
-                  title: const Text('Lena-Dena ka saara data hatayein',
+                  title: const Text('लेन-देन ka saara data hatayein',
                       style: TextStyle(
                           fontSize: 13,
                           color: kCoral,
@@ -11935,7 +11981,7 @@ class LendingSettingsPage extends StatelessWidget {
                         yes: 'Haan, hatao');
                     if (ok) {
                       lend.clearAll();
-                      if (context.mounted) snack(context, 'Lena-Dena ka data hat gaya');
+                      if (context.mounted) snack(context, 'लेन-देन ka data hat gaya');
                     }
                   },
                 ),
@@ -11960,7 +12006,7 @@ Future<void> shareZipBackup(Store shop, LendingStore lend) async {
   await Share.shareXFiles(
     [XFile(f.path)],
     subject: '${shop.shopName} Backup (${formatDate(now)})',
-    text: '${shop.shopName} ka backup (Dukaan + Lena-Dena + photo). Safe jagah save karein.',
+    text: '${shop.shopName} ka backup (Dukaan + लेन-देन + photo). Safe jagah save karein.',
   );
   shop.markBackup('Backup (zip) share kiya');
 }
@@ -11979,7 +12025,7 @@ Future<String?> importBackupFile(
   final ok = await confirmDialog(
     context,
     'File se Restore karein?',
-    'Abhi ka Dukaan data chuni hui file se badal jayega. Agar file mein Lena-Dena ka data hai to wo bhi badlega; nahi hai to Lena-Dena jaisa hai waisa rahega.',
+    'Abhi ka Dukaan data chuni hui file se badal jayega. Agar file mein लेन-देन ka data hai to wo bhi badlega; nahi hai to लेन-देन jaisa hai waisa rahega.',
     yes: 'Haan, restore karo',
   );
   if (!ok) return null;
@@ -12118,7 +12164,7 @@ Future<List<int>> buildLoansPdf(
       pageFormat: PdfPageFormat.a4,
       margin: const pw.EdgeInsets.all(28),
       build: (ctx) => [
-        pw.Text('$owner - Lena-Dena Khata',
+        pw.Text('$owner - लेन-देन Khata',
             style: pw.TextStyle(fontSize: 17, fontWeight: pw.FontWeight.bold)),
         pw.Text('Statement: ${formatDateTime(now)}',
             style: const pw.TextStyle(fontSize: 9)),
@@ -12212,7 +12258,7 @@ List<int>? buildLendingExcelBytes(LendingStore lend, String owner) {
   final now = DateTime.now();
 
   final kh = ex['Khate'];
-  kh.appendRow([t(owner), t('Lena-Dena Khata')]);
+  kh.appendRow([t(owner), t('लेन-देन Khata')]);
   kh.appendRow([t('Report banaya'), t(formatDateTime(now))]);
   kh.appendRow([t('')]);
   kh.appendRow([
@@ -12341,7 +12387,7 @@ Future<String?> shareLendingReport(LendingStore lend, String owner,
     }
     if (files.isEmpty) return 'Abhi koi khata nahi hai';
     await Share.shareXFiles(files,
-        subject: '$owner - Lena-Dena report (${formatDate(now)})');
+        subject: '$owner - लेन-देन report (${formatDate(now)})');
     return null;
   } catch (e) {
     return 'Report nahi ban paayi: $e';
@@ -12845,7 +12891,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                       const SizedBox(width: 12),
                       _modeCard(
                         icon: Icons.swap_horiz_rounded,
-                        title: 'Lena-Dena',
+                        title: 'लेन-देन',
                         badge: 'Byaj & Girvi',
                         selected: startModule == AppModule.lending,
                         onTap: () =>
@@ -13026,7 +13072,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
   }
 }
 // ===========================================================================
-// BULK REMINDER SCREEN (1-Tap WhatsApp - Khata + Lena-Dena)
+// BULK REMINDER SCREEN (1-Tap WhatsApp - Khata + लेन-देन)
 // ===========================================================================
 class BulkReminderPage extends StatelessWidget {
   final Store store;
@@ -13086,7 +13132,7 @@ class BulkReminderPage extends StatelessWidget {
                   padding: const EdgeInsets.fromLTRB(14, 8, 14, 24),
                   children: [
                     if (borrowers.isNotEmpty) ...[
-                      sectionTitle('Lena-Dena (${borrowers.length})'),
+                      sectionTitle('लेन-देन (${borrowers.length})'),
                       for (final l in borrowers)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 8),
